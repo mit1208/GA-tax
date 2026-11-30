@@ -4,7 +4,7 @@ Every number lives in CONFIG. Edit it here, or paste JSON overrides in the UI's
 Sources: IRS Rev. Proc. 2025-32 (federal), Georgia HB 463 / GA DOR (state).
 """
 import copy
-from flask import Flask, request, jsonify, render_template_string
+from flask import Flask, request, jsonify, Response
 
 app = Flask(__name__)
 
@@ -99,7 +99,8 @@ def calc(d, cfg):
     # Capital gains netting
     total = stg + ltg
     if total <= 0:
-        ord_cap, pref = max(total, -f["capital_loss_limit"]), 0
+        limit = f["capital_loss_limit"] / (2 if st == "mfs" else 1)  # MFS limit is half
+        ord_cap, pref = max(total, -limit), 0
     elif stg >= 0 and ltg >= 0:
         ord_cap, pref = stg, ltg
     elif stg < 0:
@@ -160,7 +161,7 @@ def calc(d, cfg):
     return {
         "gross_income": r(gross), "agi": r(agi), "federal_deduction_used": r(ded),
         "senior_deduction": r(sen), "overtime_deduction": r(ot_d), "tips_deduction": r(tips_d), "qbi_deduction": r(qbi),
-        "federal_taxable_income": r(taxable), "federal_marginal_rate_pct": marginal(ord_t, f["brackets"][st]) * 100,
+        "federal_taxable_income": r(taxable), "federal_marginal_rate_pct": round(marginal(ord_t, f["brackets"][st]) * 100),
         "federal_income_tax": r(fed_income_tax), "ltcg_tax": r(lt_tax), "child_tax_credit_used": r(ctc_nonref + ctc_ref),
         "self_employment_tax": r(se_tax),
         "georgia_taxable_income": r(ga_taxable), "georgia_tax": r(ga_tax),
@@ -169,6 +170,7 @@ def calc(d, cfg):
         "total_all_taxes_incl_payroll": r(all_tax),
         "effective_income_tax_pct": pct(fed_income_tax + ga_tax),
         "effective_all_in_pct": pct(all_tax),
+        "take_home_after_taxes_and_401k": r(gross - k401 - all_tax),
         "federal_balance_due_negative_is_refund": r(fed_due),
         "georgia_balance_due_negative_is_refund": r(ga_due),
     }
@@ -189,50 +191,102 @@ def api_config():
 PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>2026 Tax Estimator: Federal + Georgia</title>
 <style>
-:root{--bg:#fff;--fg:#1a1a1a;--mut:#666;--card:#f5f5f3;--bd:#ddd;--ac:#0f6e56}
-@media(prefers-color-scheme:dark){:root{--bg:#18181a;--fg:#eee;--mut:#9a9a9a;--card:#232326;--bd:#38383c;--ac:#4fc3a1}}
-body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}
-main{max-width:880px;margin:0 auto;padding:20px}
-h1{font-size:22px;margin:0 0 4px}p.s{color:var(--mut);margin:0 0 16px}
-.g{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px}
-label{display:block;font-size:12px;color:var(--mut)}
-input,select,textarea{width:100%;box-sizing:border-box;padding:7px;border:1px solid var(--bd);border-radius:6px;background:var(--card);color:var(--fg)}
-button{margin:14px 0;padding:10px 20px;border:0;border-radius:6px;background:var(--ac);color:#fff;font-size:15px;cursor:pointer}
-table{width:100%;border-collapse:collapse}td{padding:6px 4px;border-bottom:1px solid var(--bd)}td:last-child{text-align:right;font-variant-numeric:tabular-nums}
-.big{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:12px 0}
-.big div{background:var(--card);border-radius:8px;padding:12px}.big b{display:block;font-size:22px}
-</style></head><body><main>
-<h1>2026 Tax Estimator</h1><p class="s">Federal + Georgia. Estimate only, not tax advice.</p>
-<div class="g" id="f"></div>
-<details><summary>Advanced: override any config value (JSON)</summary>
-<textarea id="ov" rows="5" placeholder='{"georgia":{"flat_rate":0.0474}}'></textarea></details>
-<button onclick="run()">Calculate</button><div id="out"></div>
+:root{--bg:#f6f7f9;--card:#fff;--fg:#14171a;--mut:#667085;--bd:#e4e7ec;--ac:#0b7a5f;--acs:#e3f4ee;--r:14px;--c1:#3b6fe0;--c2:#e08a3b;--c3:#8b5cf6;--c4:#98a2b3;--c5:#0b7a5f}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1114;--card:#191c21;--fg:#eef0f3;--mut:#9aa3af;--bd:#2a2f36;--ac:#34c79d;--acs:#13312a}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}
+header{padding:28px 20px 8px;max-width:1000px;margin:0 auto}h1{margin:0;font-size:26px}header p{margin:4px 0 0;color:var(--mut)}
+.wrap{max-width:1000px;margin:0 auto;padding:12px 20px 40px;display:grid;grid-template-columns:1fr 1fr;gap:18px;align-items:start}
+@media(max-width:800px){.wrap{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:var(--r);padding:18px;margin-bottom:14px}
+.card h2{font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--mut);margin:0 0 12px}
+label.l{display:block;font-weight:600;margin:12px 0 6px}label.l small{font-weight:400;color:var(--mut)}
+.seg{display:grid;grid-template-columns:repeat(2,1fr);gap:6px}.seg.three{grid-template-columns:repeat(3,1fr)}
+.seg button{padding:10px;border:1px solid var(--bd);border-radius:10px;background:transparent;color:var(--fg);font:inherit;cursor:pointer}
+.seg button.on{background:var(--acs);border-color:var(--ac);color:var(--ac);font-weight:600}
+.money{display:flex;align-items:center;border:1px solid var(--bd);border-radius:10px;padding:0 12px;background:var(--card)}
+.money:focus-within{border-color:var(--ac);box-shadow:0 0 0 3px var(--acs)}.money span{color:var(--mut)}
+.money input{border:0;outline:0;background:transparent;color:var(--fg);font:inherit;padding:10px 6px;width:100%}
+.money.big input{font-size:22px;font-weight:600}
+input[type=range]{width:100%;accent-color:var(--ac)}
+.step{display:flex;align-items:center;gap:14px}.step button{width:38px;height:38px;border-radius:50%;border:1px solid var(--bd);background:transparent;color:var(--fg);font-size:20px;cursor:pointer}
+.step b{font-size:20px;min-width:24px;text-align:center}
+details{border-top:1px solid var(--bd);padding:10px 0}details summary{cursor:pointer;font-weight:600}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}.hint{color:var(--mut);font-size:13px;margin-top:4px}
+.res{position:sticky;top:12px}.hero{background:var(--ac);color:#fff;border-radius:var(--r);padding:20px;margin-bottom:14px}
+.hero small{opacity:.85}.hero b{display:block;font-size:36px;line-height:1.15}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px}.stats div{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:12px}
+.stats b{display:block;font-size:20px}.stats small{color:var(--mut)}
+.bar{display:flex;height:16px;border-radius:8px;overflow:hidden;margin:8px 0 12px;background:var(--bd)}
+.lg{display:flex;justify-content:space-between;padding:3px 0}.lg i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:8px}
+.tip{background:var(--acs);color:var(--ac);border-radius:10px;padding:10px 12px;margin-bottom:14px;font-weight:500}
+.badge{display:inline-block;padding:3px 10px;border-radius:99px;font-size:13px;font-weight:600}.ref{background:var(--acs);color:var(--ac)}.owe{background:#fde8e8;color:#b42318}
+table{width:100%;border-collapse:collapse}td{padding:6px 0;border-bottom:1px solid var(--bd)}td:last-child{text-align:right;font-variant-numeric:tabular-nums}
+.foot{color:var(--mut);font-size:12px;margin-top:10px}textarea{width:100%;border:1px solid var(--bd);border-radius:8px;background:var(--card);color:var(--fg);padding:8px}
+</style></head><body>
+<header><h1>2026 Tax Estimator</h1><p>Federal + Georgia. Answer a few questions and see your estimate update live.</p></header>
+<div class="wrap"><div>
+<div class="card"><h2>About you</h2>
+<label class="l">Filing status</label><div class="seg" id="st"></div>
+<label class="l">Yearly salary <small>(before taxes and 401k)</small></label>
+<div class="money big"><span>$</span><input id="wages" type="number" inputmode="decimal" value="65000"></div>
+<label class="l">Children under 17</label><div class="step"><button type="button" id="km">&minus;</button><b id="kv">0</b><button type="button" id="kp">+</button></div>
+<label class="l">401(k) contribution: <b id="kl">$0</b> <small id="kp2"></small></label>
+<input type="range" id="pretax_401k" min="0" max="24500" step="250" value="0">
+<div class="hint">2026 limit is $24,500. Money here is taxed later, not now.</div></div>
+<div class="card"><h2>Optional details</h2>
+<details><summary>Side income &amp; investments</summary>
+<label class="l">Self-employment / gig profit</label><div class="money"><span>$</span><input id="se_profit" type="number" value="0"></div>
+<div class="row2"><div><label class="l">Short-term gain/loss</label><div class="money"><span>$</span><input id="st_gains" type="number" value="0"></div></div>
+<div><label class="l">Long-term gain/loss</label><div class="money"><span>$</span><input id="lt_gains" type="number" value="0"></div></div></div>
+<label class="l">Other income <small>(interest, etc.)</small></label><div class="money"><span>$</span><input id="other_income" type="number" value="0"></div></details>
+<details><summary>Deductions &amp; credits</summary>
+<label class="l">Age 65 or older</label><div class="seg three" id="sr"></div>
+<label class="l">HSA, student loan interest, IRA <small>(total)</small></label><div class="money"><span>$</span><input id="adjustments" type="number" value="0"></div>
+<label class="l">Itemized deductions <small>(only if bigger than standard)</small></label><div class="money"><span>$</span><input id="itemized" type="number" value="0"></div>
+<div class="row2"><div><label class="l">Overtime pay</label><div class="money"><span>$</span><input id="overtime" type="number" value="0"></div></div>
+<div><label class="l">Tips</label><div class="money"><span>$</span><input id="tips" type="number" value="0"></div></div></div></details>
+<details><summary>Already paid <small>(to see refund or amount owed)</small></summary>
+<label class="l">Federal tax withheld</label><div class="money"><span>$</span><input id="fed_withheld" type="number" value="0"></div>
+<label class="l">Georgia tax withheld</label><div class="money"><span>$</span><input id="ga_withheld" type="number" value="0"></div>
+<label class="l">Estimated payments made</label><div class="money"><span>$</span><input id="estimated_paid" type="number" value="0"></div></details>
+<details><summary>Developer: override any rate</summary><textarea id="ov" rows="3" placeholder='{"georgia":{"flat_rate":0.0474}}'></textarea></details>
+</div></div>
+<div class="res" id="out"></div></div>
 <script>
-const F=[["status","Filing status","sel"],["wages","W-2 salary (before 401k)"],["pretax_401k","Pre-tax 401k contribution"],
-["se_profit","Self-employment net profit"],["st_gains","Short-term capital gain/loss"],["lt_gains","Long-term capital gain/loss"],
-["other_income","Other income"],["adjustments","Other above-the-line adjustments (HSA, student loan interest)"],
-["itemized","Itemized deductions (if higher than standard)"],["kids","Qualifying children under 17"],["seniors","Taxpayers age 65+ (0-2)"],
-["overtime","Qualified overtime premium pay"],["tips","Qualified tips"],["other_credits","Other nonrefundable credits"],
-["ga_adjustments","Georgia other subtractions"],["fed_withheld","Federal tax withheld"],["ga_withheld","Georgia tax withheld"],["estimated_paid","Estimated payments made"]];
-document.getElementById("f").innerHTML=F.map(([k,l,t])=>`<div><label>${l}</label>`+(t?`<select id="${k}"><option value="single">Single</option><option value="mfj">Married filing jointly</option><option value="hoh">Head of household</option><option value="mfs">Married filing separately</option></select>`:`<input id="${k}" type="number" step="any" value="0">`)+`</div>`).join("");
-document.getElementById("wages").value=65000;
-const $=id=>document.getElementById(id).value;
-async function run(){const inputs={};F.forEach(([k])=>inputs[k]=$(k));let overrides={};
-try{overrides=$("ov")?JSON.parse($("ov")):{}}catch(e){alert("Overrides JSON invalid");return}
-const r=await(await fetch("/api/calc",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({inputs,overrides})})).json();
-const m=v=>"$"+Number(v).toLocaleString(undefined,{maximumFractionDigits:0});
-document.getElementById("out").innerHTML=`<div class="big"><div>Fed + GA income tax<b>${m(r.total_income_tax_fed_plus_ga)}</b>${r.effective_income_tax_pct}% of gross</div>
-<div>All-in incl. payroll<b>${m(r.total_all_taxes_incl_payroll)}</b>${r.effective_all_in_pct}% of gross</div>
-<div>Federal balance<b>${m(r.federal_balance_due_negative_is_refund)}</b>negative = refund</div>
-<div>Georgia balance<b>${m(r.georgia_balance_due_negative_is_refund)}</b>negative = refund</div></div>
-<table>${Object.entries(r).map(([k,v])=>`<tr><td>${k.replace(/_/g," ")}</td><td>${typeof v==="number"&&!k.includes("pct")?m(v):v}</td></tr>`).join("")}</table>`}
+const S={status:"single",seniors:0,kids:0},$=id=>document.getElementById(id),m=v=>(v<0?"-":"")+"$"+Math.abs(Math.round(v)).toLocaleString();
+function seg(el,key,opts){el.innerHTML=opts.map(([v,l])=>`<button type="button" data-v="${v}">${l}</button>`).join("");
+const mark=()=>[...el.children].forEach(b=>b.classList.toggle("on",b.dataset.v==S[key]));
+el.onclick=e=>{const b=e.target.closest("button");if(b){S[key]=b.dataset.v;mark();go()}};mark()}
+seg($("st"),"status",[["single","Single"],["mfj","Married, jointly"],["hoh","Head of household"],["mfs","Married, separately"]]);
+seg($("sr"),"seniors",[["0","None"],["1","One person"],["2","Both"]]);
+$("km").onclick=()=>{S.kids=Math.max(0,S.kids-1);$("kv").textContent=S.kids;go()};$("kp").onclick=()=>{S.kids++;$("kv").textContent=S.kids;go()};
+const ids=["wages","pretax_401k","se_profit","st_gains","lt_gains","other_income","adjustments","itemized","overtime","tips","fed_withheld","ga_withheld","estimated_paid"];
+let t;function go(){clearTimeout(t);t=setTimeout(run,200)}document.querySelectorAll("input,textarea").forEach(e=>e.oninput=go);
+const inputs=extra=>{const o={...S};ids.forEach(i=>o[i]=$(i).value||0);o.pretax_401k=+o.pretax_401k+(extra||0);return o};
+async function post(inp,ov){return (await fetch("/api/calc",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({inputs:inp,overrides:ov})})).json()}
+async function run(){let ov={};try{ov=$("ov").value?JSON.parse($("ov").value):{}}catch(e){return}
+const k=+$("pretax_401k").value,w=+$("wages").value||0;$("kl").textContent=m(k);$("kp2").textContent=w?"("+Math.round(100*k/w)+"% of salary)":"";
+const [r,r2]=await Promise.all([post(inputs(),ov),post(inputs(1000),ov)]);
+const tax=r.total_income_tax_fed_plus_ga,pay=r.social_security_tax+r.medicare_tax+r.self_employment_tax,g=r.gross_income||1;
+const parts=[["Federal income tax",r.federal_income_tax,"var(--c1)"],["Georgia income tax",r.georgia_tax,"var(--c2)"],["Social Security & Medicare",pay,"var(--c3)"],["401(k) savings",k,"var(--c4)"],["Take-home",Math.max(0,r.take_home_after_taxes_and_401k),"var(--c5)"]];
+const saved=tax-r2.total_income_tax_fed_plus_ga,paid=(+$("fed_withheld").value)+(+$("ga_withheld").value)+(+$("estimated_paid").value);
+const bal=r.federal_balance_due_negative_is_refund+r.georgia_balance_due_negative_is_refund;
+const rows=[["Total income",r.gross_income],["Adjusted gross income (AGI)",r.agi],["Deduction used",r.federal_deduction_used],["Other deductions",r.senior_deduction+r.overtime_deduction+r.tips_deduction+r.qbi_deduction],["Federal taxable income",r.federal_taxable_income],["Georgia taxable income",r.georgia_taxable_income],["Child tax credit used",r.child_tax_credit_used]].filter(x=>x[1]||x[0].startsWith("Total")||x[0].startsWith("Adj"));
+$("out").innerHTML=`<div class="hero"><small>Estimated federal + Georgia income tax</small><b>${m(tax)}</b><small>${r.effective_income_tax_pct}% of your income &middot; federal bracket ${r.federal_marginal_rate_pct}%</small></div>
+<div class="stats"><div><small>Take-home (est.)</small><b>${m(r.take_home_after_taxes_and_401k)}</b></div><div><small>All taxes incl. payroll</small><b>${r.effective_all_in_pct}%</b></div></div>
+${k<24500&&saved>0?`<div class="tip">Tip: each extra $1,000 in your 401(k) saves you about ${m(saved)} in tax this year.</div>`:""}
+<div class="card"><h2>Where your income goes</h2><div class="bar">${parts.map(p=>`<div title="${p[0]}" style="width:${100*p[1]/g}%;background:${p[2]}"></div>`).join("")}</div>
+${parts.map(p=>`<div class="lg"><span><i style="background:${p[2]}"></i>${p[0]}</span><b>${m(p[1])}</b></div>`).join("")}</div>
+<div class="card"><h2>Refund or amount owed</h2>${paid?`<span class="badge ${bal<0?"ref":"owe"}">${bal<0?"Refund":"You owe"} ${m(Math.abs(bal))}</span><div class="hint">Federal ${m(r.federal_balance_due_negative_is_refund)} &middot; Georgia ${m(r.georgia_balance_due_negative_is_refund)} (negative = refund)</div>`:`<div class="hint">Open "Already paid" on the left and enter your withholding to see this.</div>`}</div>
+<div class="card"><h2>How it was calculated</h2><table>${rows.map(x=>`<tr><td>${x[0]}</td><td>${m(x[1])}</td></tr>`).join("")}</table>
+<div class="foot">Estimate only, not tax advice. Simplified: no EITC, Saver's Credit, NIIT, AMT or SALT cap. Rates: IRS Rev. Proc. 2025-32 and Georgia HB 463.</div></div>`}
 run();
-</script></main></body></html>"""
+</script></body></html>"""
 
 
 @app.get("/")
 def home():
-    return render_template_string(PAGE)
+    return Response(PAGE, mimetype="text/html")
 
 
 if __name__ == "__main__":
