@@ -290,12 +290,12 @@ if(mo&&!filled){filled=true;const v=Math.round((+$("wages").value||0)/12),v2=Mat
 $("yr").hidden=mo;$("mo").hidden=!mo;$("sp").hidden=!j;$("g2").hidden=!j;$("sp2").hidden=!j;
 $("gt1").textContent=j?"Your monthly income":"Monthly income";$("gt2").textContent="Spouse's monthly income";
 $("wlt").textContent=j?"Your yearly salary":"Yearly salary";$("k1t").textContent=j?"Your 401(k)":"401(k) contribution"}
-let t;function go(){sync();clearTimeout(t);t=setTimeout(run,200)}document.querySelectorAll("input,textarea").forEach(e=>e.oninput=go);
+let seq=0;let t;function go(){sync();clearTimeout(t);t=setTimeout(run,200)}document.querySelectorAll("input,textarea").forEach(e=>e.oninput=go);
 const inputs=extra=>{const o={...S};ids.forEach(i=>o[i]=$(i).value||0);o.pretax_401k=+o.pretax_401k+(extra||0);o.wages=W1();o.spouse_wages=W2();return o};
 async function post(inp,ov){return (await fetch("/api/calc",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({inputs:inp,overrides:ov})})).json()}
 async function run(){let ov={};try{ov=$("ov").value?JSON.parse($("ov").value):{}}catch(e){return}
 const j=S.status=="mfj",k1=+$("pretax_401k").value,k2=j?+$("spouse_401k").value:0,k=k1+k2,w=W1()+(j?W2():0);$("t1").textContent=m(sum(1));$("t2").textContent=m(sum(2));$("kl").textContent=m(k1);$("kl2").textContent=m(k2);$("kp2").textContent=w?"("+Math.round(100*k/w)+"% of salary)":"";
-const [r,r2]=await Promise.all([post(inputs(),ov),post(inputs(1000),ov)]);
+const rid=++seq;const [r,r2]=await Promise.all([post(inputs(),ov),post(inputs(1000),ov)]);if(rid!==seq)return;
 const mi=MN.map((_,i)=>(+$("m1_"+i).value||0)+(j?+$("m2_"+i).value||0:0)),mx=Math.max(...mi,1);
 const bars=S.mode=="m"?`<div class="card"><h2>Income by month</h2><div class="bars">${mi.map((v,i)=>`<div title="${MN[i]}: ${m(v)}" style="height:${Math.max(3,100*v/mx)}%"></div>`).join("")}</div><div class="ml">${MN.map(n=>`<span>${n[0]}</span>`).join("")}</div></div>`:"";
 const tax=r.total_income_tax_fed_plus_ga,pay=r.social_security_tax+r.medicare_tax+r.self_employment_tax,g=r.gross_income||1;
